@@ -1,0 +1,3654 @@
+openapi: 3.0.3
+info:
+  title: 'Музыкальный каталог: серверная часть'
+  version: 1.0.0
+  description: |-
+    REST API музыкального каталога: исполнители, альбомы, песни, оценки альбомов, избранное и реклама.
+
+    **Вход.** После `POST /api/v1/auth/login` клиент получает `id` и передаёт его в заголовке `X-User-Id` во всех защищённых методах (кнопка **Authorize** справа). Токенов нет.
+
+    **Формат.** Успех: `{"data": ...}`. Ошибка: `{"error": {"code", "message", "details"}}`. Даты и время: ISO 8601, UTC.
+
+    **Лимит.** Не более 60 запросов в минуту с одного IP-адреса, иначе 429 `TOO_MANY_REQUESTS`.
+
+    **Порядок проверок:** 429 → 401 → 403 → 400 → 404 → 409.
+
+    **Единый список ошибок**
+
+    | Код | HTTP | Значение |
+    |---|---|---|
+    | `VALIDATION_ERROR` | 400 | Тело, путь или query-параметры не прошли проверку (в details указаны поля) |
+    | `INVALID_CREDENTIALS` | 401 | Неверный email или пароль |
+    | `UNAUTHORIZED` | 401 | Нет заголовка X-User-Id, учётной записи нет или вход не выполнен |
+    | `ALREADY_AUTHENTICATED` | 403 | Метод доступен только без входа, а в X-User-Id передана вошедшая учётная запись |
+    | `EMAIL_NOT_CONFIRMED` | 403 | Email ещё не подтверждён |
+    | `ACCOUNT_BLOCKED` | 403 | Учётная запись заблокирована |
+    | `FORBIDDEN` | 403 | Роль учётной записи не позволяет выполнить действие |
+    | `ACCOUNT_NOT_FOUND` | 404 | Учётной записи с таким email нет |
+    | `NOT_FOUND` | 404 | Запись, размещение или учётная запись с таким id не найдена |
+    | `RATING_NOT_FOUND` | 404 | Собственной оценки у этого альбома нет |
+    | `FAVORITE_NOT_FOUND` | 404 | Песни нет в избранном |
+    | `METHOD_NOT_ALLOWED` | 405 | Метод HTTP не поддерживается для этого адреса |
+    | `EMAIL_ALREADY_EXISTS` | 409 | Email уже занят |
+    | `EMAIL_ALREADY_CONFIRMED` | 409 | Email уже подтверждён |
+    | `ARTIST_HAS_ALBUMS` | 409 | Нельзя удалить исполнителя, у которого есть альбомы |
+    | `ALBUM_HAS_SONGS` | 409 | Нельзя удалить альбом, в котором есть песни |
+    | `RECORD_HAS_DEPENDENCIES` | 409 | Нельзя удалить исполнителя, у которого есть песни |
+    | `INVALID_REFERENCE_TYPE` | 409 | Ссылка указывает на запись не того типа (artistId — ARTIST, albumId — ALBUM) |
+    | `NOT_AN_ALBUM` | 409 | Запись не является альбомом |
+    | `NOT_A_SONG` | 409 | Запись не является песней |
+    | `ALREADY_IN_FAVORITES` | 409 | Песня уже есть в избранном |
+    | `TOO_MANY_REQUESTS` | 429 | Превышен лимит запросов с одного IP-адреса (заголовок Retry-After) |
+    | `INTERNAL_ERROR` | 500 | Непредвиденная ошибка сервера |
+servers:
+- url: http://127.0.0.1:5000
+  description: Локальный сервер
+tags:
+- name: Авторизация
+- name: Учётная запись
+- name: Музыкальные записи
+- name: Оценки альбомов
+- name: Избранное
+- name: Реклама
+- name: Пользователи
+- name: Операторы
+- name: Дополнительно (ЛР №3)
+paths:
+  /api/v1/auth/register:
+    post:
+      tags:
+      - Авторизация
+      summary: Регистрация
+      description: |-
+        Создаёт учётную запись с ролью USER. Письмо не отправляется. Войти можно только после подтверждения email.
+
+        **Кто вызывает:** Гость.
+
+        Заголовок `X-User-Id` передавать не нужно: с заголовком вошедшей учётной записи ответ будет 403 `ALREADY_AUTHENTICATED`.
+      responses:
+        '201':
+          description: Учётная запись создана
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      accountId: &id001
+                        type: string
+                        format: uuid
+                      email:
+                        type: string
+                    required:
+                    - accountId
+                    - email
+              example:
+                data:
+                  accountId: 55555555-5555-4555-8555-555555555502
+                  email: second.user@music.example
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '403':
+          description: '- `ALREADY_AUTHENTICATED`: Метод доступен только без входа, а в X-User-Id передана вошедшая
+            учётная запись'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ALREADY_AUTHENTICATED
+                  message: Метод доступен только без входа, а в X-User-Id передана вошедшая учётная запись
+                  details: []
+        '409':
+          description: '- `EMAIL_ALREADY_EXISTS`: Email уже занят'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: EMAIL_ALREADY_EXISTS
+                  message: Email уже занят
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                  description: До 255 символов, хранится в нижнем регистре
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+                  description: 8–128 символов, минимум одна буква и одна цифра
+                fullName:
+                  type: string
+                  description: До 150 символов
+              required:
+              - email
+              - password
+              - fullName
+            example:
+              email: second.user@music.example
+              password: User12345!
+              fullName: Орлова Елена
+  /api/v1/auth/confirm-email:
+    post:
+      tags:
+      - Авторизация
+      summary: Подтверждение email
+      description: |-
+        Достаточно прислать тот же email: кода и письма нет (упрощённая схема из ТЗ).
+
+        **Кто вызывает:** Гость.
+
+        Заголовок `X-User-Id` передавать не нужно: с заголовком вошедшей учётной записи ответ будет 403 `ALREADY_AUTHENTICATED`.
+      responses:
+        '200':
+          description: Email подтверждён
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      emailConfirmed:
+                        type: boolean
+                    required:
+                    - emailConfirmed
+              example:
+                data:
+                  emailConfirmed: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '403':
+          description: '- `ALREADY_AUTHENTICATED`: Метод доступен только без входа, а в X-User-Id передана вошедшая
+            учётная запись'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ALREADY_AUTHENTICATED
+                  message: Метод доступен только без входа, а в X-User-Id передана вошедшая учётная запись
+                  details: []
+        '404':
+          description: '- `ACCOUNT_NOT_FOUND`: Учётной записи с таким email нет'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ACCOUNT_NOT_FOUND
+                  message: Учётной записи с таким email нет
+                  details: []
+        '409':
+          description: '- `EMAIL_ALREADY_CONFIRMED`: Email уже подтверждён'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: EMAIL_ALREADY_CONFIRMED
+                  message: Email уже подтверждён
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+              required:
+              - email
+            example:
+              email: new.user@music.example
+  /api/v1/auth/login:
+    post:
+      tags:
+      - Авторизация
+      summary: Вход
+      description: |-
+        Включает флаг входа и возвращает `id` учётной записи. Дальше `id` передаётся в заголовке `X-User-Id` во всех защищённых методах. Токена нет.
+
+        **Кто вызывает:** Гость.
+
+        Заголовок `X-User-Id` передавать не нужно: с заголовком вошедшей учётной записи ответ будет 403 `ALREADY_AUTHENTICATED`.
+      responses:
+        '200':
+          description: Вход выполнен
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/LoggedIn'
+              example:
+                data:
+                  id: 44444444-4444-4444-8444-444444444403
+                  email: ivanov@music.example
+                  fullName: Иванов Иван
+                  role: USER
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `INVALID_CREDENTIALS`: Неверный email или пароль'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Неверный email или пароль
+                  details: []
+        '403':
+          description: |-
+            - `EMAIL_NOT_CONFIRMED`: Email ещё не подтверждён
+            - `ACCOUNT_BLOCKED`: Учётная запись заблокирована
+            - `ALREADY_AUTHENTICATED`: Метод доступен только без входа, а в X-User-Id передана вошедшая учётная запись
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: EMAIL_NOT_CONFIRMED
+                  message: Email ещё не подтверждён
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+              required:
+              - email
+              - password
+            example:
+              email: ivanov@music.example
+              password: User12345!
+  /api/v1/auth/password-reset:
+    post:
+      tags:
+      - Авторизация
+      summary: Восстановление пароля
+      description: |-
+        Один запрос: email и новый пароль. Пароль меняется, только если email подтверждён. Флаг входа снимается.
+
+        **Кто вызывает:** Гость.
+
+        Заголовок `X-User-Id` передавать не нужно: с заголовком вошедшей учётной записи ответ будет 403 `ALREADY_AUTHENTICATED`.
+      responses:
+        '200':
+          description: Пароль изменён
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      passwordChanged:
+                        type: boolean
+                    required:
+                    - passwordChanged
+              example:
+                data:
+                  passwordChanged: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '403':
+          description: |-
+            - `ALREADY_AUTHENTICATED`: Метод доступен только без входа, а в X-User-Id передана вошедшая учётная запись
+            - `EMAIL_NOT_CONFIRMED`: Email ещё не подтверждён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ALREADY_AUTHENTICATED
+                  message: Метод доступен только без входа, а в X-User-Id передана вошедшая учётная запись
+                  details: []
+        '404':
+          description: '- `ACCOUNT_NOT_FOUND`: Учётной записи с таким email нет'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ACCOUNT_NOT_FOUND
+                  message: Учётной записи с таким email нет
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                newPassword:
+                  type: string
+                  description: Те же правила, что у пароля при регистрации
+              required:
+              - email
+              - newPassword
+            example:
+              email: anna@music.example
+              newPassword: NewPass123
+  /api/v1/auth/logout:
+    post:
+      tags:
+      - Авторизация
+      summary: Выход
+      description: |-
+        Снимает флаг входа. Тело запроса пустое.
+
+        **Кто вызывает:** Пользователь, Оператор, Администратор.
+      responses:
+        '200':
+          description: Вход снят
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      loggedOut:
+                        type: boolean
+                    required:
+                    - loggedOut
+              example:
+                data:
+                  loggedOut: true
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+  /api/v1/account:
+    get:
+      tags:
+      - Учётная запись
+      summary: Данные своей учётной записи
+      description: |-
+        Возвращает профиль вошедшей учётной записи (пароль не отдаётся).
+
+        **Кто вызывает:** Пользователь, Оператор, Администратор.
+      responses:
+        '200':
+          description: Профиль
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Account'
+              example:
+                data:
+                  id: 44444444-4444-4444-8444-444444444403
+                  email: ivanov@music.example
+                  fullName: Иванов Иван
+                  role: USER
+                  emailConfirmed: true
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+    patch:
+      tags:
+      - Учётная запись
+      summary: Изменение своего имени
+      description: |-
+        Меняет `fullName`. Email, пароль и роль этим методом не меняются.
+
+        **Кто вызывает:** Пользователь, Оператор, Администратор.
+      responses:
+        '200':
+          description: Профиль после изменения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Account'
+              example:
+                data:
+                  id: 44444444-4444-4444-8444-444444444403
+                  email: ivanov@music.example
+                  fullName: Иванов Иван Иванович
+                  role: USER
+                  emailConfirmed: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fullName:
+                  type: string
+                  description: До 150 символов
+              required:
+              - fullName
+            example:
+              fullName: Иванов Иван Иванович
+  /api/v1/music-records:
+    get:
+      tags:
+      - Музыкальные записи
+      summary: Список и поиск записей
+      description: |-
+        Исполнители, альбомы и песни. Поиск `search` ищет подстроку без учёта регистра в названии записи, имени её исполнителя и названии её альбома. `sort=rating` (только с `type=ALBUM`) упорядочивает альбомы по доле положительных оценок, затем по числу оценок. Если записей нет, возвращается пустой массив.
+
+        **Кто вызывает:** Любой (включая Гостя).
+
+        Заголовок `X-User-Id` необязателен.
+      responses:
+        '200':
+          description: Список записей
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RecordListItem'
+              example:
+                data:
+                - id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  type: ALBUM
+                  title: Тихий берег
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: null
+                  genre: Рок
+                  releaseYear: 2024
+                  durationSeconds: null
+                  positivePercent: 66.67
+                  voteCount: 3
+                - id: cccccccc-cccc-4ccc-8ccc-cccccccccc01
+                  type: SONG
+                  title: Рассвет
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  genre: Рок
+                  releaseYear: 2024
+                  durationSeconds: 215
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      parameters:
+      - name: type
+        in: query
+        required: false
+        description: Тип записи
+        schema:
+          type: string
+          enum:
+          - ARTIST
+          - ALBUM
+          - SONG
+        example: SONG
+      - name: search
+        in: query
+        required: false
+        description: Подстрока (до 100 символов)
+        schema:
+          type: string
+        example: север
+      - name: artistId
+        in: query
+        required: false
+        description: Только записи этого исполнителя
+        schema: *id001
+        example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+      - name: albumId
+        in: query
+        required: false
+        description: Только песни этого альбома
+        schema: *id001
+        example: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+      - name: sort
+        in: query
+        required: false
+        description: 'Порядок: по названию (по умолчанию) или по рейтингу (только для ALBUM)'
+        schema:
+          type: string
+          enum:
+          - title
+          - rating
+          default: title
+    post:
+      tags:
+      - Музыкальные записи
+      summary: Создание записи
+      description: |-
+        Поля зависят от типа. ARTIST: `title`. ALBUM: `title`, `artistId`, `genre`, `releaseYear`. SONG: то же и `durationSeconds`, `albumId` не обязателен (сингл). Поля чужого типа не принимаются.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '201':
+          description: Запись создана
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Record'
+              example:
+                data:
+                  id: 55555555-5555-4555-8555-555555555501
+                  type: SONG
+                  title: Новая песня
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  genre: Рок
+                  releaseYear: 2024
+                  durationSeconds: 215
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '409':
+          description: '- `INVALID_REFERENCE_TYPE`: Ссылка указывает на запись не того типа (artistId — ARTIST,
+            albumId — ALBUM)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_REFERENCE_TYPE
+                  message: Ссылка указывает на запись не того типа (artistId — ARTIST, albumId — ALBUM)
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - ARTIST
+                  - ALBUM
+                  - SONG
+                title:
+                  type: string
+                  description: До 255 символов
+                artistId: *id001
+                albumId: *id001
+                genre:
+                  type: string
+                  description: До 100 символов
+                releaseYear:
+                  type: integer
+                  description: 1900–2100
+                durationSeconds:
+                  type: integer
+                  description: 1–86400, только SONG
+              required:
+              - type
+              - title
+            examples:
+              artist:
+                summary: Исполнитель
+                value:
+                  type: ARTIST
+                  title: Новая группа
+              album:
+                summary: Альбом
+                value:
+                  type: ALBUM
+                  title: Первый альбом
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  genre: Джаз
+                  releaseYear: 2026
+              song:
+                summary: Песня
+                value:
+                  type: SONG
+                  title: Новая песня
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  genre: Рок
+                  releaseYear: 2026
+                  durationSeconds: 200
+  /api/v1/music-records/{record_id}:
+    get:
+      tags:
+      - Музыкальные записи
+      summary: Одна запись
+      description: |-
+        У исполнителя дополнительно возвращаются `albums` и `songs`, у альбома `songs`.
+
+        **Кто вызывает:** Любой (включая Гостя).
+
+        Заголовок `X-User-Id` необязателен.
+      responses:
+        '200':
+          description: Запись
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RecordDetails'
+              example:
+                data:
+                  id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  type: ALBUM
+                  title: Тихий берег
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: null
+                  genre: Рок
+                  releaseYear: 2024
+                  durationSeconds: null
+                  songs:
+                  - id: cccccccc-cccc-4ccc-8ccc-cccccccccc02
+                    type: SONG
+                    title: Окна
+                  - id: cccccccc-cccc-4ccc-8ccc-cccccccccc01
+                    type: SONG
+                    title: Рассвет
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      parameters:
+      - &id002
+        name: record_id
+        in: path
+        required: true
+        description: Идентификатор записи
+        schema: *id001
+        example: cccccccc-cccc-4ccc-8ccc-cccccccccc01
+    patch:
+      tags:
+      - Музыкальные записи
+      summary: Изменение записи
+      description: |-
+        Меняет только переданные поля из набора своего типа. Тип записи изменить нельзя. Хотя бы одно поле обязательно. `albumId: null` делает песню синглом.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Запись после изменения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Record'
+              example:
+                data:
+                  id: cccccccc-cccc-4ccc-8ccc-cccccccccc01
+                  type: SONG
+                  title: Рассвет (ремастер)
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  genre: Рок
+                  releaseYear: 2024
+                  durationSeconds: 222
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '409':
+          description: '- `INVALID_REFERENCE_TYPE`: Ссылка указывает на запись не того типа (artistId — ARTIST,
+            albumId — ALBUM)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_REFERENCE_TYPE
+                  message: Ссылка указывает на запись не того типа (artistId — ARTIST, albumId — ALBUM)
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                artistId: *id001
+                albumId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                genre:
+                  type: string
+                releaseYear:
+                  type: integer
+                durationSeconds:
+                  type: integer
+            example:
+              title: Рассвет (ремастер)
+              durationSeconds: 222
+    delete:
+      tags:
+      - Музыкальные записи
+      summary: Удаление записи
+      description: |-
+        Исполнителя с альбомами или песнями и альбом с песнями удалить нельзя. Оценки удаляемого альбома и избранное удаляемой песни удаляются вместе с записью.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Запись удалена
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      deleted:
+                        type: boolean
+                    required:
+                    - deleted
+              example:
+                data:
+                  deleted: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '409':
+          description: |-
+            - `ARTIST_HAS_ALBUMS`: Нельзя удалить исполнителя, у которого есть альбомы
+            - `ALBUM_HAS_SONGS`: Нельзя удалить альбом, в котором есть песни
+            - `RECORD_HAS_DEPENDENCIES`: Нельзя удалить исполнителя, у которого есть песни
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ARTIST_HAS_ALBUMS
+                  message: Нельзя удалить исполнителя, у которого есть альбомы
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - *id002
+  /api/v1/music-records/{record_id}/rating:
+    get:
+      tags:
+      - Оценки альбомов
+      summary: Рейтинг альбома
+      description: |-
+        Процент положительных оценок и число оценок за всё время. Если оценок нет, `positivePercent` равен 0.
+
+        **Кто вызывает:** Любой (включая Гостя).
+
+        Заголовок `X-User-Id` необязателен.
+      responses:
+        '200':
+          description: Рейтинг
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Rating'
+              example:
+                data:
+                  recordId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  positivePercent: 66.67
+                  voteCount: 3
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '409':
+          description: '- `NOT_AN_ALBUM`: Запись не является альбомом'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_AN_ALBUM
+                  message: Запись не является альбомом
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      parameters:
+      - &id003
+        name: record_id
+        in: path
+        required: true
+        description: Идентификатор альбома
+        schema: *id001
+        example: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+    put:
+      tags:
+      - Оценки альбомов
+      summary: Поставить или изменить свою оценку
+      description: |-
+        У Пользователя одна оценка на альбом: повторный запрос меняет её.
+
+        **Кто вызывает:** Пользователь.
+      responses:
+        '200':
+          description: Оценка сохранена
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      recordId: *id001
+                      value:
+                        type: string
+                        enum:
+                        - POSITIVE
+                        - NEGATIVE
+                    required:
+                    - recordId
+                    - value
+              example:
+                data:
+                  recordId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+                  value: POSITIVE
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '409':
+          description: '- `NOT_AN_ALBUM`: Запись не является альбомом'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_AN_ALBUM
+                  message: Запись не является альбомом
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                value:
+                  type: string
+                  enum:
+                  - POSITIVE
+                  - NEGATIVE
+              required:
+              - value
+            example:
+              value: POSITIVE
+    delete:
+      tags:
+      - Оценки альбомов
+      summary: Удалить свою оценку
+      description: |-
+        Удаляет оценку вошедшего Пользователя.
+
+        **Кто вызывает:** Пользователь.
+      responses:
+        '200':
+          description: Оценка удалена
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      deleted:
+                        type: boolean
+                    required:
+                    - deleted
+              example:
+                data:
+                  deleted: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `RATING_NOT_FOUND`: Собственной оценки у этого альбома нет'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: RATING_NOT_FOUND
+                  message: Собственной оценки у этого альбома нет
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - *id003
+  /api/v1/favorites:
+    get:
+      tags:
+      - Избранное
+      summary: Своё избранное
+      description: |-
+        Список избранных песен вошедшего Пользователя. Если пусто, возвращается пустой массив.
+
+        **Кто вызывает:** Пользователь.
+      responses:
+        '200':
+          description: Избранные песни
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FavoriteItem'
+              example:
+                data:
+                - id: cccccccc-cccc-4ccc-8ccc-cccccccccc02
+                  type: SONG
+                  title: Окна
+                  artistId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
+                  albumId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+    post:
+      tags:
+      - Избранное
+      summary: Добавить песню в избранное
+      description: |-
+        В избранное можно добавить только песню (SONG).
+
+        **Кто вызывает:** Пользователь.
+      responses:
+        '201':
+          description: Песня добавлена
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      recordId: *id001
+                      created:
+                        type: boolean
+                    required:
+                    - recordId
+                    - created
+              example:
+                data:
+                  recordId: cccccccc-cccc-4ccc-8ccc-cccccccccc04
+                  created: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '409':
+          description: |-
+            - `NOT_A_SONG`: Запись не является песней
+            - `ALREADY_IN_FAVORITES`: Песня уже есть в избранном
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_A_SONG
+                  message: Запись не является песней
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                recordId: *id001
+              required:
+              - recordId
+            example:
+              recordId: cccccccc-cccc-4ccc-8ccc-cccccccccc04
+  /api/v1/favorites/{record_id}:
+    delete:
+      tags:
+      - Избранное
+      summary: Убрать песню из избранного
+      description: |-
+        Удаляет песню только из избранного вошедшего Пользователя.
+
+        **Кто вызывает:** Пользователь.
+      responses:
+        '200':
+          description: Песня убрана
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      deleted:
+                        type: boolean
+                    required:
+                    - deleted
+              example:
+                data:
+                  deleted: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `FAVORITE_NOT_FOUND`: Песни нет в избранном'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FAVORITE_NOT_FOUND
+                  message: Песни нет в избранном
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - name: record_id
+        in: path
+        required: true
+        description: Идентификатор песни
+        schema: *id001
+        example: cccccccc-cccc-4ccc-8ccc-cccccccccc01
+  /api/v1/advertisements/active:
+    get:
+      tags:
+      - Реклама
+      summary: Активная реклама
+      description: |-
+        Размещения, у которых сейчас идёт показ (между `startAt` и `endAt`, не завершённые вручную).
+
+        **Кто вызывает:** Любой (включая Гостя).
+
+        Заголовок `X-User-Id` необязателен.
+      responses:
+        '200':
+          description: Активные размещения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdPublic'
+              example:
+                data:
+                - id: dddddddd-dddd-4ddd-8ddd-dddddddddd01
+                  title: Новый музыкальный релиз
+                  materialUrl: https://example.com/banner.png
+                  targetUrl: https://example.com/release
+                  startAt: '2026-12-01T00:00:00Z'
+                  endAt: '2027-12-01T00:00:00Z'
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+  /api/v1/advertisements:
+    get:
+      tags:
+      - Реклама
+      summary: Все рекламные размещения
+      description: |-
+        Все размещения со статусами SCHEDULED, ACTIVE и ENDED.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Размещения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Ad'
+              example:
+                data:
+                - id: dddddddd-dddd-4ddd-8ddd-dddddddddd01
+                  title: Новый музыкальный релиз
+                  materialUrl: https://example.com/banner.png
+                  targetUrl: https://example.com/release
+                  startAt: '2026-12-01T00:00:00Z'
+                  endAt: '2027-12-01T00:00:00Z'
+                  status: ACTIVE
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+    post:
+      tags:
+      - Реклама
+      summary: Создание размещения
+      description: |-
+        Статус считается автоматически: до `startAt` SCHEDULED, в период показа ACTIVE.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '201':
+          description: Размещение создано
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Ad'
+              example:
+                data:
+                  title: Весенний фестиваль
+                  materialUrl: https://example.com/fest.png
+                  targetUrl: https://example.com/festival
+                  startAt: '2027-03-01T00:00:00Z'
+                  endAt: '2027-03-31T23:59:59Z'
+                  id: 55555555-5555-4555-8555-555555555503
+                  status: SCHEDULED
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                materialUrl:
+                  type: string
+                  format: uri
+                targetUrl:
+                  type: string
+                  format: uri
+                startAt:
+                  type: string
+                  format: date-time
+                endAt:
+                  type: string
+                  format: date-time
+                  description: Должен быть позже startAt
+              required:
+              - title
+              - materialUrl
+              - targetUrl
+              - startAt
+              - endAt
+            example:
+              title: Весенний фестиваль
+              materialUrl: https://example.com/fest.png
+              targetUrl: https://example.com/festival
+              startAt: '2027-03-01T00:00:00Z'
+              endAt: '2027-03-31T23:59:59Z'
+  /api/v1/advertisements/{ad_id}:
+    patch:
+      tags:
+      - Реклама
+      summary: Изменение размещения
+      description: |-
+        Меняет только переданные поля. Вручную завершённое размещение остаётся ENDED.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Размещение после изменения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Ad'
+              example:
+                data:
+                  id: dddddddd-dddd-4ddd-8ddd-dddddddddd01
+                  title: Новый музыкальный релиз
+                  materialUrl: https://example.com/banner.png
+                  targetUrl: https://example.com/release
+                  startAt: '2026-12-01T00:00:00Z'
+                  endAt: '2028-01-01T00:00:00Z'
+                  status: ACTIVE
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - &id004
+        name: ad_id
+        in: path
+        required: true
+        description: Идентификатор рекламного размещения
+        schema: *id001
+        example: dddddddd-dddd-4ddd-8ddd-dddddddddd01
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                materialUrl:
+                  type: string
+                  format: uri
+                targetUrl:
+                  type: string
+                  format: uri
+                startAt:
+                  type: string
+                  format: date-time
+                endAt:
+                  type: string
+                  format: date-time
+            example:
+              endAt: '2028-01-01T00:00:00Z'
+    delete:
+      tags:
+      - Реклама
+      summary: Завершение размещения
+      description: |-
+        Прекращает показ: размещение получает статус ENDED, запись остаётся в базе.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Размещение завершено
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      ended:
+                        type: boolean
+                    required:
+                    - ended
+              example:
+                data:
+                  ended: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - *id004
+  /api/v1/operator/accounts:
+    get:
+      tags:
+      - Пользователи
+      summary: Список Пользователей
+      description: |-
+        Только учётные записи с ролью USER. `search` ищет по email и имени.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Пользователи
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ListedAccount'
+              example:
+                data:
+                - id: 44444444-4444-4444-8444-444444444403
+                  email: ivanov@music.example
+                  fullName: Иванов Иван
+                  role: USER
+                  isBlocked: false
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - name: search
+        in: query
+        required: false
+        description: Подстрока (до 100 символов)
+        schema:
+          type: string
+        example: иванов
+  /api/v1/operator/accounts/{account_id}:
+    patch:
+      tags:
+      - Пользователи
+      summary: Изменение имени Пользователя
+      description: |-
+        Меняет `fullName` у учётной записи с ролью USER.
+
+        **Кто вызывает:** Оператор, Администратор.
+      responses:
+        '200':
+          description: Пользователь после изменения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ListedAccount'
+              example:
+                data:
+                  id: 44444444-4444-4444-8444-444444444403
+                  email: ivanov@music.example
+                  fullName: Иванов Иван Иванович
+                  role: USER
+                  isBlocked: false
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        description: Идентификатор учётной записи
+        schema: *id001
+        example: 44444444-4444-4444-8444-444444444403
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fullName:
+                  type: string
+              required:
+              - fullName
+            example:
+              fullName: Иванов Иван Иванович
+  /api/v1/admin/operators:
+    get:
+      tags:
+      - Операторы
+      summary: Список Операторов
+      description: |-
+        Только учётные записи с ролью OPERATOR.
+
+        **Кто вызывает:** Администратор.
+      responses:
+        '200':
+          description: Операторы
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ListedAccount'
+              example:
+                data:
+                - id: 22222222-2222-4222-8222-222222222201
+                  email: operator@music.example
+                  fullName: Петров Пётр
+                  role: OPERATOR
+                  isBlocked: false
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+    post:
+      tags:
+      - Операторы
+      summary: Создание Оператора
+      description: |-
+        Email считается подтверждённым сразу.
+
+        **Кто вызывает:** Администратор.
+      responses:
+        '201':
+          description: Оператор создан
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ListedAccount'
+              example:
+                data:
+                  id: 55555555-5555-4555-8555-555555555504
+                  email: operator3@music.example
+                  fullName: Орлов Олег
+                  role: OPERATOR
+                  isBlocked: false
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '409':
+          description: '- `EMAIL_ALREADY_EXISTS`: Email уже занят'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: EMAIL_ALREADY_EXISTS
+                  message: Email уже занят
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                fullName:
+                  type: string
+              required:
+              - email
+              - password
+              - fullName
+            example:
+              email: operator3@music.example
+              password: Operator123!
+              fullName: Орлов Олег
+  /api/v1/admin/operators/{account_id}:
+    patch:
+      tags:
+      - Операторы
+      summary: Изменение имени Оператора
+      description: |-
+        Меняет `fullName` у учётной записи с ролью OPERATOR.
+
+        **Кто вызывает:** Администратор.
+      responses:
+        '200':
+          description: Оператор после изменения
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ListedAccount'
+              example:
+                data:
+                  id: 22222222-2222-4222-8222-222222222201
+                  email: operator@music.example
+                  fullName: Петров Пётр Петрович
+                  role: OPERATOR
+                  isBlocked: false
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - &id005
+        name: account_id
+        in: path
+        required: true
+        description: Идентификатор Оператора
+        schema: *id001
+        example: 22222222-2222-4222-8222-222222222201
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fullName:
+                  type: string
+              required:
+              - fullName
+            example:
+              fullName: Петров Пётр Петрович
+  /api/v1/admin/operators/{account_id}/block:
+    patch:
+      tags:
+      - Операторы
+      summary: Блокировка и разблокировка Оператора
+      description: |-
+        При блокировке у Оператора сразу снимается вход, и войти он не сможет (`ACCOUNT_BLOCKED`), пока его не разблокируют.
+
+        **Кто вызывает:** Администратор.
+      responses:
+        '200':
+          description: Состояние изменено
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: *id001
+                      isBlocked:
+                        type: boolean
+                    required:
+                    - id
+                    - isBlocked
+              example:
+                data:
+                  id: 22222222-2222-4222-8222-222222222201
+                  isBlocked: true
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '401':
+          description: '- `UNAUTHORIZED`: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Нет заголовка X-User-Id, учётной записи нет или вход не выполнен
+                  details: []
+        '403':
+          description: '- `FORBIDDEN`: Роль учётной записи не позволяет выполнить действие'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Роль учётной записи не позволяет выполнить действие
+                  details: []
+        '404':
+          description: '- `NOT_FOUND`: Запись, размещение или учётная запись с таким id не найдена'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: Запись, размещение или учётная запись с таким id не найдена
+                  details: []
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      security:
+      - UserId: []
+      parameters:
+      - *id005
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                isBlocked:
+                  type: boolean
+                  description: true заблокировать, false разблокировать
+              required:
+              - isBlocked
+            example:
+              isBlocked: true
+  /api/v1/dates/days-between:
+    post:
+      tags:
+      - Дополнительно (ЛР №3)
+      summary: Количество дней между двумя датами
+      description: |-
+        Задача варианта №12: полное число дней между датами ДД.ММ.ГГГГ (порядок дат не важен).
+
+        **Кто вызывает:** Любой (включая Гостя).
+
+        Заголовок `X-User-Id` необязателен.
+      responses:
+        '200':
+          description: Результат
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      firstDate:
+                        type: string
+                      secondDate:
+                        type: string
+                      days:
+                        type: integer
+                    required:
+                    - firstDate
+                    - secondDate
+                    - days
+              example:
+                data:
+                  firstDate: 01.01.2024
+                  secondDate: 15.03.2024
+                  days: 74
+        '400':
+          description: '- `VALIDATION_ERROR`: Тело, путь или query-параметры не прошли проверку (в details указаны
+            поля)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Тело, путь или query-параметры не прошли проверку (в details указаны поля)
+                  details:
+                  - field: email
+                    message: некорректный формат email
+        '429':
+          description: '- `TOO_MANY_REQUESTS`: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Превышен лимит запросов с одного IP-адреса (заголовок Retry-After)
+                  details: []
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить
+              schema:
+                type: integer
+        '500':
+          description: '- `INTERNAL_ERROR`: Непредвиденная ошибка сервера'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Непредвиденная ошибка сервера
+                  details: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                firstDate:
+                  type: string
+                  description: ДД.ММ.ГГГГ
+                secondDate:
+                  type: string
+                  description: ДД.ММ.ГГГГ
+              required:
+              - firstDate
+              - secondDate
+            example:
+              firstDate: 01.01.2024
+              secondDate: 15.03.2024
+components:
+  schemas:
+    ErrorDetail:
+      type: object
+      properties:
+        field:
+          type: string
+          description: Имя поля
+        message:
+          type: string
+          description: Что не так
+      required:
+      - field
+      - message
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Код ошибки из единого списка
+            message:
+              type: string
+              description: Сообщение
+            details:
+              type: array
+              items:
+                $ref: '#/components/schemas/ErrorDetail'
+          required:
+          - code
+          - message
+          - details
+      required:
+      - error
+    Account:
+      type: object
+      properties:
+        id: *id001
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        role:
+          type: string
+          enum:
+          - USER
+          - OPERATOR
+          - ADMIN
+        emailConfirmed:
+          type: boolean
+      required:
+      - id
+      - email
+      - fullName
+      - role
+      - emailConfirmed
+    LoggedIn:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Его нужно передавать в заголовке X-User-Id
+        email:
+          type: string
+        fullName:
+          type: string
+        role:
+          type: string
+          enum:
+          - USER
+          - OPERATOR
+          - ADMIN
+      required:
+      - id
+      - email
+      - fullName
+      - role
+    ListedAccount:
+      type: object
+      properties:
+        id: *id001
+        email:
+          type: string
+        fullName:
+          type: string
+        role:
+          type: string
+          enum:
+          - USER
+          - OPERATOR
+          - ADMIN
+        isBlocked:
+          type: boolean
+      required:
+      - id
+      - email
+      - fullName
+      - role
+      - isBlocked
+    Record:
+      type: object
+      properties:
+        id: *id001
+        type:
+          type: string
+          enum:
+          - ARTIST
+          - ALBUM
+          - SONG
+        title:
+          type: string
+        artistId:
+          type: string
+          format: uuid
+          description: Исполнитель (для ALBUM и SONG)
+          nullable: true
+        albumId:
+          type: string
+          format: uuid
+          description: Альбом (только для SONG, у сингла null)
+          nullable: true
+        genre:
+          type: string
+          nullable: true
+        releaseYear:
+          type: integer
+          nullable: true
+        durationSeconds:
+          type: integer
+          description: Только для SONG
+          nullable: true
+      required:
+      - id
+      - type
+      - title
+      - artistId
+      - albumId
+      - genre
+      - releaseYear
+      - durationSeconds
+    RecordShort:
+      type: object
+      properties:
+        id: *id001
+        type:
+          type: string
+          enum:
+          - ARTIST
+          - ALBUM
+          - SONG
+        title:
+          type: string
+      required:
+      - id
+      - type
+      - title
+    RecordDetails:
+      allOf:
+      - $ref: '#/components/schemas/Record'
+      - type: object
+        properties:
+          albums:
+            type: array
+            items:
+              $ref: '#/components/schemas/RecordShort'
+            description: 'Только у ARTIST: его альбомы'
+          songs:
+            type: array
+            items:
+              $ref: '#/components/schemas/RecordShort'
+            description: 'У ARTIST: все его песни; у ALBUM: песни альбома'
+    RecordListItem:
+      allOf:
+      - $ref: '#/components/schemas/Record'
+      - type: object
+        properties:
+          positivePercent:
+            type: number
+            description: 'Только у ALBUM: доля положительных оценок, %'
+          voteCount:
+            type: integer
+            description: 'Только у ALBUM: число оценок'
+    Rating:
+      type: object
+      properties:
+        recordId: *id001
+        positivePercent:
+          type: number
+          description: 0, если оценок нет
+        voteCount:
+          type: integer
+      required:
+      - recordId
+      - positivePercent
+      - voteCount
+    FavoriteItem:
+      type: object
+      properties:
+        id: *id001
+        type:
+          type: string
+          enum:
+          - SONG
+        title:
+          type: string
+        artistId: *id001
+        albumId:
+          type: string
+          format: uuid
+          nullable: true
+      required:
+      - id
+      - type
+      - title
+      - artistId
+      - albumId
+    AdPublic:
+      type: object
+      properties:
+        id: *id001
+        title:
+          type: string
+        materialUrl:
+          type: string
+          format: uri
+        targetUrl:
+          type: string
+          format: uri
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - title
+      - materialUrl
+      - targetUrl
+      - startAt
+      - endAt
+    Ad:
+      allOf:
+      - $ref: '#/components/schemas/AdPublic'
+      - type: object
+        properties:
+          status:
+            type: string
+            enum:
+            - SCHEDULED
+            - ACTIVE
+            - ENDED
+            description: Вычисляется по времени; ENDED также после ручного завершения
+        required:
+        - status
+  securitySchemes:
+    UserId:
+      type: apiKey
+      in: header
+      name: X-User-Id
+      description: Идентификатор вошедшей учётной записи (поле `id` из ответа на вход)
