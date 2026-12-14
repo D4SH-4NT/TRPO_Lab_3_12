@@ -41,7 +41,7 @@ info:
     | `TOO_MANY_REQUESTS` | 429 | Превышен лимит запросов с одного IP-адреса (заголовок Retry-After) |
     | `INTERNAL_ERROR` | 500 | Непредвиденная ошибка сервера |
 servers:
-- url: http://127.0.0.1:5000
+- url: https://trpo-lab-3-12.vercel.app/
   description: Локальный сервер
 tags:
 - name: Авторизация
